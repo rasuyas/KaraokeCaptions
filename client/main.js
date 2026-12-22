@@ -91,7 +91,7 @@
   function loadFont() {
     var p = $("font").value;
     if (!p || !fs.existsSync(p)) { fontOK = false; draw(); return; }
-    var name = "KCFont" + (++fontCount), f = new FontFace(name, "url(" + fileUrl(p) + ")");
+    var name = "KCFont" + (++fontCount), f = new FontFace(name, 'url("' + fileUrl(p) + '")');
     f.load().then(function () { document.fonts.add(f); fontName = name; fontOK = true; draw(); })
       .catch(function () { fontOK = false; draw(); });
   }
@@ -114,19 +114,20 @@
     var maxw = W * (+$("mw").value) / 100, cy = H * (+$("y").value) / 100;
     ctx.font = fsz + "px " + (fontOK ? fontName + "," : "") + "'Arial Black',Arial,sans-serif";
     ctx.textBaseline = "alphabetic"; ctx.lineJoin = "round"; ctx.miterLimit = 2;
-    var sp = ctx.measureText(" ").width, wid = toks.map(function (t) { return ctx.measureText(t).width + 2 * stroke; });
+    var space = ctx.measureText(" ").width, gap = toks.map(function (t, j) { return j && KCChunk.sep(toks[j - 1], t) ? space : 0; });
+    var wid = toks.map(function (t) { return ctx.measureText(t).width + 2 * stroke; });
     var lines = [], cur = [], cwid = 0, i, li;
     for (i = 0; i < wid.length; i++) {
-      var add = wid[i] + (cur.length ? sp : 0);
+      var add = wid[i] + (cur.length ? gap[i] : 0);
       if (cur.length && cwid + add > maxw) { lines.push(cur); cur = [i]; cwid = wid[i]; } else { cur.push(i); cwid += add; }
     }
     if (cur.length) lines.push(cur);
-    var widths = lines.map(function (ln) { return ln.reduce(function (a, j) { return a + wid[j]; }, 0) + sp * (ln.length - 1); });
+    var widths = lines.map(function (ln) { return ln.reduce(function (a, j, n) { return a + wid[j] + (n ? gap[j] : 0); }, 0); });
     var bw = Math.ceil(Math.max.apply(null, widths)), bh = lh * lines.length, left = W / 2 - bw / 2, top = cy - bh / 2;
     var asc = ctx.measureText("M").fontBoundingBoxAscent || fsz * 0.968, pos = [];
     for (li = 0; li < lines.length; li++) {
       var x = (bw - widths[li]) / 2;
-      lines[li].forEach(function (j) { pos[j] = [left + x + stroke, top + li * lh + fsz * 0.06 + asc]; x += wid[j] + sp; });
+      lines[li].forEach(function (j, n) { if (n) x += gap[j]; pos[j] = [left + x + stroke, top + li * lh + fsz * 0.06 + asc]; x += wid[j]; });
     }
     // outline + shadow pass, then fill pass
     ctx.save(); ctx.lineWidth = stroke * 2; ctx.strokeStyle = "#000"; ctx.shadowColor = "rgba(0,0,0,0.8)";
@@ -135,7 +136,7 @@
     ctx.restore();
     toks.forEach(function (t, j) { ctx.fillStyle = j === pvActive ? $("hi").value : "#fff"; ctx.fillText(t, pos[j][0], pos[j][1]); });
 
-    var letters = chunks[pvIndex].join(" ").length;
+    var letters = KCChunk.letters(chunks[pvIndex]);
     $("pvinfo").textContent = "chunk " + (pvIndex + 1) + "/" + chunks.length + " · " + toks.length + " words · " + letters + " letters" +
       (fontOK ? "" : " · font not loaded") + " · click = next word";
   }
@@ -193,8 +194,9 @@
       var o; try { o = JSON.parse(r); } catch (e) { o = { error: "Could not talk to Premiere (" + r + ")" }; }
       if (o.error) { $("seqinfo").textContent = o.error; $("seqinfo").className = "info err"; scan = null; return null; }
       scan = o; $("seqinfo").className = "info"; seq = { w: o.width, h: o.height }; draw();
-      var t = $("trk"); t.innerHTML = '<option value="-1">Auto (topmost empty)</option>';
+      var t = $("trk"), want = t.value; t.innerHTML = '<option value="-1">Auto (top track)</option>';
       for (var i = 0; i < o.videoTracks; i++) { var op = document.createElement("option"); op.value = i; op.textContent = "V" + (i + 1); t.appendChild(op); }
+      t.value = +want < o.videoTracks ? want : "-1";
       $("seqinfo").textContent = o.name + " · " + o.width + "×" + o.height + " · " + o.fps.toFixed(3) + " fps · " + o.clips.length + " audio clip(s)" +
         (o.selStart !== null ? " · selection " + o.selStart.toFixed(1) + "–" + o.selEnd.toFixed(1) + "s" : "") +
         (o.hasInOut ? " · In/Out " + o.inSec.toFixed(1) + "–" + o.outSec.toFixed(1) + "s" : "");
@@ -236,6 +238,7 @@
     var srt = $("srt").value.trim();
     if (!srt || !fs.existsSync(srt)) return Promise.reject(new Error("Pick the exported SRT file first."));
     if (!fs.existsSync($("font").value)) return Promise.reject(new Error("Font file not found."));
+    if ($("audioSrc").value === "file" && !fs.existsSync($("audioFile").value)) return Promise.reject(new Error("Media file not found. Pick it under Word timing."));
     return doScan().then(function (o) {
       if (!o) throw new Error("Scan failed - open a sequence and try again.");
       var rangeMode = document.querySelector("input[name=range]:checked").value, range = null;
@@ -262,7 +265,7 @@
         pct(1);
         var runs = res.clips.map(function (c) { return [c.file, c.start, c.end].join("|"); }).join(";");
         log("Placing " + res.clips.length + " overlay clip(s) on the timeline…");
-        return evalJS("kc_place(" + JSON.stringify(runs) + "," + $("trk").value + ")").then(function (r) {
+        return evalJS("kc_place(" + JSON.stringify(runs) + "," + $("trk").value + "," + JSON.stringify(o.id) + ")").then(function (r) {
           var p; try { p = JSON.parse(r); } catch (e) { throw new Error("Premiere said: " + r); }
           if (p.error) throw new Error(p.error + "\nOverlay files are kept in: " + outDir);
           log("Done - " + p.placed + " clip(s) placed on V" + p.track + ".", "ok");

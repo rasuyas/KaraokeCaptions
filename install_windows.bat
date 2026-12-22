@@ -20,7 +20,7 @@ if /i "%SRC%"=="%DEST%\" (
 echo Installing Karaoke Captions to %DEST%
 if not exist "%DEST%" mkdir "%DEST%"
 xcopy "%SRC%*" "%DEST%\" /E /I /Y /Q >nul
-for %%V in (9 10 11 12 13) do reg add "HKCU\Software\Adobe\CSXS.%%V" /v PlayerDebugMode /t REG_SZ /d 1 /f >nul
+for %%V in (9 10 11 12 13 14) do reg add "HKCU\Software\Adobe\CSXS.%%V" /v PlayerDebugMode /t REG_SZ /d 1 /f >nul
 echo.
 echo Done. Nothing was deleted. Restart Premiere Pro, then open Window ^> Extensions ^> Karaoke Captions.
 pause

@@ -22,7 +22,7 @@ Word timing, in order of preference (chosen per caption, automatically):
 Usage:  python karaoke_engine.py job.json
 Prints lines:  LOG <text> | PROGRESS <0-1> | RESULT <json> | ERROR <text>
 """
-import json, math, os, re, subprocess, sys, tempfile, unicodedata
+import json, math, os, re, shutil, subprocess, sys, unicodedata
 from difflib import SequenceMatcher
 from fractions import Fraction
 
@@ -70,6 +70,8 @@ def parse_srt(path):
 
 # --------------------------------------------------------------- text helpers
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+# Japanese / Chinese text and punctuation: written without spaces. Korean uses spaces, so it is not here.
+CJ = r"\u3000-\u30ff\u3400-\u9fff\uff00-\uffef"
 
 
 def norm(w):
@@ -77,10 +79,23 @@ def norm(w):
 
 
 def tokenize(text):
-    toks = text.split(" ")
-    if len(toks) == 1 and len(CJK.findall(text)) > 0.6 * len(text):
-        toks = list(text)
-    return [t for t in toks if t]
+    toks = []
+    for part in text.split(" "):
+        if len(re.findall("[%s]" % CJ, part)) > 0.6 * len(part):
+            toks += re.findall("[%s]|[^%s]+" % (CJ, CJ), part)
+        elif part:
+            toks.append(part)
+    return toks
+
+
+def sep(a, b):
+    """What goes between two tokens on one line.
+    shortcut: a real space next to Japanese/Chinese is dropped too, keep the original spacing if that ever matters."""
+    return "" if re.search("[%s]$" % CJ, a) or re.match("[%s]" % CJ, b) else " "
+
+
+def join(toks):
+    return "".join((sep(toks[i - 1], t) if i else "") + t for i, t in enumerate(toks))
 
 
 def weight(tok):
@@ -96,34 +111,37 @@ def weight(tok):
 
 
 # ------------------------------------------------------------------ audio I/O
-def extract_wav(ffmpeg, src, src_start, dur, out):
-    cmd = [ffmpeg, "-y", "-v", "error", "-ss", "%.3f" % max(0, src_start), "-t", "%.3f" % dur,
-           "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out]
-    subprocess.run(cmd, check=True, creationflags=NOWIN)
+SR = 16000
 
 
-def read_wav(path):
-    with open(path, "rb") as f:
-        data = f.read()
-    return np.frombuffer(data[44:], dtype=np.int16).astype(np.float32) / 32768.0
+def read_audio(ffmpeg, src, src_start, dur):
+    cmd = [ffmpeg, "-v", "error", "-ss", "%.3f" % max(0, src_start), "-t", "%.3f" % dur,
+           "-i", src, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"]
+    raw = subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, creationflags=NOWIN).stdout
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 def pick_audio(job, s, e):
-    """Find the media for timeline range [s, e].
-    Returns (path, source_seconds_at_tl_start, tl_start) or None."""
+    """Find the media heard in timeline range [s, e].
+    Returns [(path, source_seconds_at_tl_start, tl_start, tl_end)]: every clip in the range
+    on the track that covers it best, so a caption across a cut hears both sides."""
     a = job.get("audio") or {}
+    s = max(0.0, s)
     if a.get("file"):
-        s0 = max(0.0, s)
-        return a["file"], s0 - float(a.get("offset", 0)), s0
-    best, bo = None, 0.0
+        off = float(a.get("offset", 0))
+        s = max(s, off)
+        return [(a["file"], s - off, s, e)] if s < e else []
+    best, bo = None, 0.05
     for c in a.get("clips", []):
         o = min(e, c["end"]) - max(s, c["start"])
         if o > bo + 1e-6 or (best is not None and abs(o - bo) < 1e-6 and c["track"] < best["track"]):
             best, bo = c, o
-    if not best or bo <= 0.05:
-        return None
-    tl0 = max(s, best["start"])
-    return best["path"], best["in"] + (tl0 - best["start"]), tl0
+    out = []
+    for c in a.get("clips", []):
+        t0, t1 = max(s, c["start"]), min(e, c["end"])
+        if best and c["track"] == best["track"] and t1 > t0:
+            out.append((c["path"], c["in"] + (t0 - c["start"]), t0, t1))
+    return out
 
 
 # ---------------------------------------------------------------- word timing
@@ -211,6 +229,7 @@ def voiced_mask(wav):
     fr = wav[:n * hop].reshape(n, hop)
     db = 20 * np.log10(np.sqrt((fr ** 2).mean(1)) + 1e-6)
     lo, hi = np.percentile(db, 10), np.percentile(db, 95)
+    lo = max(lo, hi - 50)  # digital silence (timeline gaps) must not make room noise count as voice
     if hi - lo < 8:
         return None
     v = db > lo + 0.3 * (hi - lo)
@@ -249,14 +268,6 @@ def mode_voiced(toks, wav, t0, t1, wav_t0):
     return out
 
 
-# Repos used when the installed faster-whisper does not know the short name yet.
-MODEL_FALLBACK = {
-    "large-v3-turbo": "deepdml/faster-whisper-large-v3-turbo-ct2",
-    "turbo": "deepdml/faster-whisper-large-v3-turbo-ct2",
-    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
-}
-
-
 class Whisper:
     def __init__(self, cfg):
         self.model = None
@@ -269,11 +280,9 @@ class Whisper:
             log("Whisper unavailable (%s) - using loudness-based timing" % ex)
             return
         dev = cfg.get("device", "auto")
-        attempts = []
-        for n in [name] + ([MODEL_FALLBACK[name]] if name in MODEL_FALLBACK else []):
-            attempts.append((n, dev, "float16" if dev in ("cuda", "auto") else "int8"))
-            if dev != "cpu":
-                attempts.append((n, "cpu", "int8"))
+        attempts = [(name, dev, "float16" if dev in ("cuda", "auto") else "int8")]
+        if dev != "cpu":
+            attempts.append((name, "cpu", "int8"))
         last = None
         for n, d, ct in attempts:
             try:
@@ -284,57 +293,65 @@ class Whisper:
                 last = ex
         log("Could not load Whisper model '%s' (%s) - using loudness-based timing" % (name, last))
 
-    def words(self, wav_path, lang):
+    def words(self, wav, lang):
+        """[(start, end, word)] for the whole recording, and the language."""
         segs, info = self.model.transcribe(
-            wav_path, language=(None if lang in (None, "", "auto") else lang), word_timestamps=True,
+            wav, language=(None if lang in (None, "", "auto") else lang), word_timestamps=True,
             vad_filter=True, beam_size=5, condition_on_previous_text=False)
         out = []
         for sg in segs:
-            for w in (sg.words or []):
-                out.append((w.start, w.end, w.word.strip()))
+            out += [(w.start, w.end, w.word.strip()) for w in (sg.words or []) if w.word.strip()]
+            progress(0.1 + 0.35 * min(1.0, sg.end * SR / len(wav)))
         return out, info.language
 
 
-def time_words(job, caps, tmp):
-    ff = job.get("ffmpeg", "ffmpeg")
-    wh = Whisper(job.get("whisper", {}))
-    lang = job.get("whisper", {}).get("language", "auto")
-    pad = 0.25
+def time_words(job, caps):
+    ff, cfg, pad = job.get("ffmpeg", "ffmpeg"), job.get("whisper", {}), 0.25
+    # Rebuild the timeline audio around the captions, so Whisper runs once instead of once per caption.
+    base = max(0.0, min(c["start"] for c in caps) - pad)
+    tl = np.zeros(int((max(c["end"] for c in caps) + pad - base) * SR) + 1, np.float32)
+    heard = [False] * len(caps)
+    for ci, c in enumerate(caps):
+        for path, src, a, b in pick_audio(job, c["start"] - pad, c["end"] + pad):
+            try:
+                wav = read_audio(ff, path, src, b - a)
+            except Exception as ex:
+                log("caption %d audio problem: %s" % (ci + 1, ex))
+                continue
+            i = int(round((a - base) * SR))
+            wav = wav[:len(tl) - i]
+            tl[i:i + len(wav)] = wav
+            heard[ci] = heard[ci] or len(wav) > 0
+        progress(0.1 * (ci + 1) / len(caps))
+    spoken, dl = [], ""
+    if any(heard):
+        wh = Whisper(cfg)
+        if wh.model is not None:
+            try:
+                spoken, dl = wh.words(tl, cfg.get("language", "auto"))
+                spoken = [(a + base, b + base, w) for a, b, w in spoken]
+            except Exception as ex:
+                log("Whisper failed (%s) - using loudness-based timing" % ex)
     for ci, c in enumerate(caps):
         toks = tokenize(c["text"])
         t0, t1 = c["start"], c["end"]
         method, starts, note = "even", None, ""
-        src = pick_audio(job, t0 - pad, t1 + pad) if job.get("audio") else None
-        if src:
-            path, s_start, wav_t0 = src
-            try:
-                out = os.path.join(tmp, "c%d.wav" % ci)
-                extract_wav(ff, path, s_start, (t1 + pad) - wav_t0, out)
-                wav = read_wav(out)
-                if wh.model is not None:
-                    sp, dl = wh.words(out, lang)
-                    sp = [(a + wav_t0, b + wav_t0, w) for a, b, w in sp if w]
-                    sp = [w for w in sp if t0 - 0.05 <= (w[0] + w[1]) / 2 <= t1 + 0.05]
-                    if sp:
-                        sim = SequenceMatcher(None, norm(" ".join(toks)), norm("".join(w[2] for w in sp))).ratio()
-                        if sim >= 0.55:
-                            starts, method = mode_aligned(toks, sp, t0, t1), "aligned"
-                        else:
-                            starts, method = mode_anchored(toks, sp, t0, t1), "anchored"
-                        note = "speech=%s sim=%.2f" % (dl, sim)
-                if starts is None:
-                    st = mode_voiced(toks, wav, t0, t1, wav_t0)
-                    if st:
-                        starts, method = st, "voiced"
-            except Exception as ex:
-                log("caption %d audio problem: %s" % (ci + 1, ex))
+        if heard[ci]:
+            sp = [w for w in spoken if t0 - 0.05 <= (w[0] + w[1]) / 2 <= t1 + 0.05]
+            if sp:
+                sim = SequenceMatcher(None, norm(" ".join(toks)), norm("".join(w[2] for w in sp))).ratio()
+                if sim >= 0.55:
+                    starts, method = mode_aligned(toks, sp, t0, t1), "aligned"
+                else:
+                    starts, method = mode_anchored(toks, sp, t0, t1), "anchored"
+                note = "speech=%s sim=%.2f" % (dl, sim)
+            else:
+                i = max(0, int(round((t0 - pad - base) * SR)))
+                starts = mode_voiced(toks, tl[i:int((t1 + pad - base) * SR)], t0, t1, base + i / SR)
+                if starts:
+                    method = "voiced"
         if starts is None:
-            wts = [weight(t) for t in toks]
-            tot = sum(wts)
-            acc, starts = 0.0, []
-            for x in wts:
-                starts.append(t0 + (t1 - t0) * acc / tot)
-                acc += x
+            starts = fill_gaps([None] * len(toks), [weight(t) for t in toks], t0, t1)
         fixed, prev = [], t0 - 0.04
         for s in starts:  # monotonic, inside the caption, minimum step
             s = min(max(s, prev + 0.04), t1 - 0.02)
@@ -342,7 +359,7 @@ def time_words(job, caps, tmp):
             prev = s
         c["tokens"], c["starts"], c["method"] = toks, fixed, method
         log("caption %d/%d [%s] %s %s" % (ci + 1, len(caps), method, note, c["text"][:40]))
-        progress(0.45 * (ci + 1) / len(caps))
+    progress(0.45)
     return caps
 
 
@@ -353,7 +370,7 @@ SENT_END = re.compile(r"[.!?\u3002\uff01\uff1f\u2026]+[\"'\u201d\u2019)\]]*$")
 
 
 def _fits(g, mw, mc):
-    return (not mw or len(g) <= mw) and (not mc or len(" ".join(g)) <= mc)
+    return (not mw or len(g) <= mw) and (not mc or len(join(g)) <= mc)
 
 
 def _split_n(s, n):
@@ -384,7 +401,7 @@ def _balanced(s, mw, mc):
     if mw:
         n = max(n, math.ceil(len(s) / mw))
     if mc:
-        n = max(n, math.ceil(len(" ".join(s)) / mc))
+        n = max(n, math.ceil(len(join(s)) / mc))
     n = min(n, len(s))
     while True:
         groups = _split_n(s, n)
@@ -441,7 +458,7 @@ def apply_chunking(caps, mw, mc):
                 dur = 0.30 + 0.12 * weight(c["tokens"][b - 1])
                 e0 = min(nxt, max(c["starts"][b - 1] + dur, s0 + 0.35))
             e0 = max(e0, s0 + 0.05)
-            out.append({"start": s0, "end": e0, "text": " ".join(g), "tokens": g, "starts": starts, "method": c["method"]})
+            out.append({"start": s0, "end": e0, "text": join(g), "tokens": g, "starts": starts, "method": c["method"]})
             a = b
     return out
 
@@ -482,13 +499,21 @@ class Styler:
         self.pad = int(self.fs * 0.9)
         self.cache = {}
 
+    def missing(self, caps):
+        """Visible characters the font cannot draw (they would render as empty boxes)."""
+        text = "".join(c["text"] for c in caps)
+        box = bytes(self.font.getmask("\uffff"))
+        return [ch for ch in sorted(set(text.upper() if self.upper else text))
+                if unicodedata.category(ch)[0] not in "CMZ" and bytes(self.font.getmask(ch)) == box]
+
     def layout(self, toks):
         toks = [t.upper() if self.upper else t for t in toks]
-        sp = self.font.getlength(" ")
+        space = self.font.getlength(" ")
+        gap = [space if i and sep(toks[i - 1], t) else 0 for i, t in enumerate(toks)]  # before each token
         wid = [self.font.getlength(t) + 2 * self.stroke for t in toks]
         lines, cur, cw = [], [], 0.0
         for i, w in enumerate(wid):
-            add = w + (sp if cur else 0)
+            add = w + (gap[i] if cur else 0)
             if cur and cw + add > self.maxw:
                 lines.append(cur)
                 cur, cw = [i], w
@@ -498,14 +523,15 @@ class Styler:
         if cur:
             lines.append(cur)
         lh = self.lh
-        widths = [sum(wid[i] for i in ln) + sp * (len(ln) - 1) for ln in lines]
+        widths = [sum(wid[i] for i in ln) + sum(gap[i] for i in ln[1:]) for ln in lines]
         bw = int(math.ceil(max(widths)))
         pos = {}
         for li, ln in enumerate(lines):
             x = (bw - widths[li]) / 2
             for i in ln:
+                x += gap[i] if i != ln[0] else 0
                 pos[i] = (x + self.stroke, li * lh + self.fs * 0.06)
-                x += wid[i] + sp
+                x += wid[i]
         return {"toks": toks, "pos": pos, "bw": bw, "bh": lh * len(lines)}
 
     def layer(self, lay, active):
@@ -571,6 +597,7 @@ def group_runs(caps, gap):
 
 
 def render_run(job, sty, run, fps, out_path, frame_sink=None):
+    sty.cache.clear()  # keyed by id(layout), and ids are reused once the previous run is freed
     t_a, t_b = run[0]["start"], run[-1]["end"]
     n = int(math.ceil((t_b - t_a) * float(fps))) + 1
     lays = [sty.layout(c["tokens"]) for c in run]
@@ -578,7 +605,9 @@ def render_run(job, sty, run, fps, out_path, frame_sink=None):
     proc = None
     if frame_sink is None:
         cmd = [job.get("ffmpeg", "ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
-               "-s", "%dx%d" % (sty.W, sty.H), "-r", str(fps), "-i", "-", "-c:v", "prores_ks", "-profile:v", "4",
+               "-s", "%dx%d" % (sty.W, sty.H), "-r", str(fps), "-i", "-",
+               "-vf", "scale=out_color_matrix=bt709,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+               "-c:v", "prores_ks", "-profile:v", "4",
                "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", out_path]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, creationflags=NOWIN)
         sink = proc.stdin.write
@@ -612,20 +641,21 @@ def main(job_path):
     job = json.load(open(job_path, "r", encoding="utf-8"))
     fps = Fraction(str(job["fps"])).limit_denominator(100000)
     caps = parse_srt(job["srt"])
-    off = float(job.get("srtOffset", 0))
-    for c in caps:
-        c["start"] += off
-        c["end"] += off
     r = job.get("range")
     if r:
         caps = [c for c in caps if c["end"] > r["start"] + 1e-3 and c["start"] < r["end"] - 1e-3]
     if not caps:
         raise SystemExit("No captions found in the chosen range.")
+    if not shutil.which(job.get("ffmpeg", "ffmpeg")):
+        raise SystemExit("ffmpeg not found. Install it or set its path under Setup.")
+    sty = Styler(job)
+    missing = sty.missing(caps)
+    if missing:
+        raise SystemExit("The font has no characters for: %s  Pick another font under Style." % "".join(missing[:20]))
     log("%d captions" % len(caps))
     out_dir = job["outDir"]
     os.makedirs(out_dir, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        time_words(job, caps, tmp)
+    time_words(job, caps)
     st = job.get("style", {})
     n0 = len(caps)
     caps = apply_chunking(caps, int(st.get("maxWords", 0) or 0), int(st.get("maxChars", 0) or 0))
@@ -633,7 +663,6 @@ def main(job_path):
         log("split %d captions into %d short chunks" % (n0, len(caps)))
     json.dump([{k: c[k] for k in ("start", "end", "text", "tokens", "starts", "method")} for c in caps],
               open(os.path.join(out_dir, "word_timing.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    sty = Styler(job)
     runs = group_runs(caps, float(job.get("mergeGap", 0.6)))
     res, stamp = [], job.get("stamp", "kc")
     for ri, run in enumerate(runs):

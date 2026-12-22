@@ -188,12 +188,13 @@
 </select></div>
 <div class="info" id="modelHint"></div>
 <div class="row"><label>Audio from</label><select id="audioSrc"><option value="timeline">Timeline audio (automatic)</option><option value="file">One media file…</option></select></div>
+<div class="info">Mute music tracks before generating, so the words follow the voice.</div>
 <div class="row" id="fileRow" style="display:none"><input type="text" id="audioFile" placeholder="media file"><button class="btn btn-sec" id="audioBrowse">…</button></div>
 <div class="row" id="offRow" style="display:none"><label>File starts at (s)</label><input type="number" id="audioOff" value="0" step="0.1"></div>
 <div class="row"><label>Speech language</label><select id="lang"><option value="auto">Auto-detect</option><option value="en">English</option><option value="id">Indonesian</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option></select></div>
 <div class="row"><label for="wh">Use Whisper</label><input type="checkbox" class="switch" id="wh" checked></div>
 <div class="info">Captions in a different language than the speech (e.g. Japanese audio + English subtitle) are detected automatically and timed from the speech rhythm.</div>
-<div class="row"><label>Place on track</label><select id="trk"><option value="-1">Auto (topmost empty)</option></select></div>
+<div class="row"><label>Place on track</label><select id="trk"><option value="-1">Auto (top track)</option></select></div>
 </section>
 </div>
 <footer class="sp-foot">

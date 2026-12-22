@@ -14,7 +14,7 @@ function kcJ(o) {
   return "{" + a.join(",") + "}";
 }
 
-function kcSecs(t) { try { return t.seconds; } catch (e) { return null; } }
+function kcSecs(t) { try { return t.seconds === undefined ? null : t.seconds; } catch (e) { return null; } }
 
 // Reads sequence size / fps / audio clips / in-out range / selected-clip range.
 function kc_scan() {
@@ -23,12 +23,11 @@ function kc_scan() {
     if (!seq) return kcJ({ error: "No active sequence. Click the timeline first." });
     var tb = parseFloat(seq.timebase);
     var info = {
-      name: String(seq.name), width: seq.frameSizeHorizontal, height: seq.frameSizeVertical,
+      id: String(seq.sequenceID), name: String(seq.name), width: seq.frameSizeHorizontal, height: seq.frameSizeVertical,
       fps: KC_TICKS / tb, fpsFrac: KC_TICKS + "/" + tb,
       videoTracks: seq.videoTracks.numTracks, clips: [], warnings: []
     };
     var end = kcSecs(seq.end); if (end === null) end = parseFloat(seq.end) / KC_TICKS;
-    info.seqEnd = end;
     // audio clips (unmuted tracks only)
     var t, c, trk, clip, p;
     for (t = 0; t < seq.audioTracks.numTracks; t++) {
@@ -56,7 +55,7 @@ function kc_scan() {
       if (s0 === null || s < s0) s0 = s;
       if (s1 === null || e > s1) s1 = e;
     }
-    info.selStart = s0; info.selEnd = s1; info.selCount = sel.length;
+    info.selStart = s0; info.selEnd = s1;
     return kcJ(info);
   } catch (err) { return kcJ({ error: String(err) }); }
 }
@@ -90,12 +89,14 @@ function kcTrackFree(trk, a, b) {
   return true;
 }
 
-// runs: "path|startSeconds|endSeconds;path|start|end"   track: -1 = auto, else 0-based video track index
-function kc_place(runs, track) {
+// runs: "path|startSeconds|endSeconds;path|start|end"   track: -1 = top track, else 0-based video track index
+// seqId: the sequence that was scanned; the user may have opened another one while rendering
+function kc_place(runs, track, seqId) {
   try {
     var seq = app.project.activeSequence;
     if (!seq) return kcJ({ error: "No active sequence" });
-    var list = [], parts = String(runs).split(";"), i, j, f;
+    if (String(seq.sequenceID) !== seqId) return kcJ({ error: "Another sequence is open now, so nothing was placed. Import the overlays by hand, or open the scanned sequence and generate again." });
+    var list = [], parts = String(runs).split(";"), i, f;
     for (i = 0; i < parts.length; i++) {
       f = parts[i].split("|"); if (f.length < 3) continue;
       list.push({ path: f[0], start: parseFloat(f[1]), end: parseFloat(f[2]) });
@@ -103,16 +104,12 @@ function kc_place(runs, track) {
     if (!list.length) return kcJ({ error: "Nothing to place" });
     var lo = list[0].start, hi = list[0].end;
     for (i = 1; i < list.length; i++) { if (list[i].start < lo) lo = list[i].start; if (list[i].end > hi) hi = list[i].end; }
-    var ti = parseInt(track, 10), trk = null;
-    if (ti < 0) {
-      for (j = seq.videoTracks.numTracks - 1; j >= 0; j--) {
-        if (kcTrackFree(seq.videoTracks[j], lo, hi)) { ti = j; break; }
-      }
-      if (ti < 0) return kcJ({ error: "No empty video track over that range. Add an empty video track above your footage (right-click track header > Add Track) and try again." });
-    }
+    var ti = parseInt(track, 10), auto = ti < 0, trk = null;
+    if (auto) ti = seq.videoTracks.numTracks - 1; // any lower track could sit behind footage
     trk = seq.videoTracks[ti];
     if (!trk) return kcJ({ error: "Video track V" + (ti + 1) + " does not exist." });
-    if (!kcTrackFree(trk, lo, hi)) return kcJ({ error: "V" + (ti + 1) + " already has clips in that range - nothing was overwritten. Pick an empty track." });
+    if (!kcTrackFree(trk, lo, hi)) return kcJ({ error: "V" + (ti + 1) + " already has clips in that range - nothing was overwritten. " +
+      (auto ? "Add an empty video track on top (right-click track header > Add Track), or pick a track yourself." : "Pick an empty track.") });
     var paths = [];
     for (i = 0; i < list.length; i++) paths.push(list[i].path);
     app.project.importFiles(paths, true, app.project.getInsertionBin(), false);
