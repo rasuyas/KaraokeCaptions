@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Karaoke Captions</title>
+<style>
+  :root{--bg:#232323;--panel:#2d2d2d;--line:#444;--txt:#d8d8d8;--dim:#999;--acc:#ffd400}
+  *{box-sizing:border-box} body{margin:0;padding:0 10px 10px;background:var(--bg);color:var(--txt);font:12px/1.4 "Segoe UI",system-ui,sans-serif}
+  h3{margin:14px 0 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
+  .row{display:flex;gap:6px;align-items:center;margin:5px 0} .row>label{flex:0 0 92px;color:var(--dim)}
+  input[type=text],input[type=number],select{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--txt);padding:4px 6px;border-radius:3px}
+  input[type=range]{flex:1;min-width:0;accent-color:var(--acc);margin:0} .val{flex:0 0 44px;text-align:right;font-variant-numeric:tabular-nums}
+  input[type=color]{width:34px;height:24px;padding:0;border:1px solid var(--line);background:none}
+  button{background:#3a3a3a;border:1px solid var(--line);color:var(--txt);padding:4px 10px;border-radius:3px;cursor:pointer}
+  button:hover{background:#464646} button.go{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700;width:100%;padding:9px;margin-top:10px}
+  button:disabled{opacity:.5;cursor:default}
+  .info{color:var(--dim);margin:4px 0;word-break:break-word} .radio label{display:block;margin:2px 0;cursor:pointer}
+  #pv{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-bottom:1px solid var(--line)}
+  #pvbox{display:flex;justify-content:center} #cv{border:1px solid var(--line);border-radius:3px;cursor:pointer;background:#111}
+  #pvbar{display:flex;gap:6px;align-items:center;margin-top:5px} #pvinfo{flex:1;text-align:center;color:var(--dim);font-size:11px}
+  #bar{height:6px;background:var(--panel);border-radius:3px;margin-top:8px;overflow:hidden} #bar div{height:100%;width:0;background:var(--acc)}
+  #log{margin-top:8px;height:140px;overflow:auto;background:#1a1a1a;border:1px solid var(--line);padding:6px;font:11px/1.35 Consolas,monospace;white-space:pre-wrap}
+  .err{color:#ff7b7b}.ok{color:#8be28b} details{margin-top:10px} summary{cursor:pointer;color:var(--dim)}
+</style></head><body>
+
+<div id="pv">
+  <div id="pvbox"><canvas id="cv"></canvas></div>
+  <div id="pvbar">
+    <button id="prev" title="Previous caption chunk">◀</button>
+    <div id="pvinfo">Preview</div>
+    <button id="next" title="Next caption chunk">▶</button>
+  </div>
+  <div class="row" style="margin-bottom:0"><button id="grab" title="Use the frame under the playhead as backdrop">Use playhead frame</button><button id="plain">Plain backdrop</button></div>
+</div>
+
+<h3>1 · Timeline</h3>
+<div class="row"><button id="scan">Scan active sequence</button></div>
+<div class="info" id="seqinfo">Not scanned yet (preview assumes 1080×1920).</div>
+
+<h3>2 · Captions</h3>
+<div class="info">Select the caption track, then File ▸ Export ▸ Captions… (SRT) and load it here.</div>
+<div class="row"><input type="text" id="srt" placeholder="captions.srt"><button id="srtBrowse">…</button></div>
+<div class="radio">
+  <label><input type="radio" name="range" value="all" checked> All captions in the SRT</label>
+  <label><input type="radio" name="range" value="selected"> Only under my selected clip(s)</label>
+  <label><input type="radio" name="range" value="inout"> Only between sequence In / Out</label>
+</div>
+
+<h3>3 · Style</h3>
+<div class="row"><label>Font file</label><input type="text" id="font"><button id="fontBrowse">…</button></div>
+<div class="row"><label>Font size</label><input type="range" id="fs" min="3" max="14" step="0.1" value="7.4"><span class="val" id="fs_v"></span></div>
+<div class="row"><label>Height</label><input type="range" id="y" min="5" max="95" step="1" value="66"><span class="val" id="y_v"></span></div>
+<div class="row"><label>Width</label><input type="range" id="mw" min="30" max="100" step="1" value="82"><span class="val" id="mw_v"></span></div>
+<div class="row"><label>Line spacing</label><input type="range" id="lh" min="0.9" max="2" step="0.01" value="1.28"><span class="val" id="lh_v"></span></div>
+<div class="row"><label>Highlight</label><input type="color" id="hi" value="#ffd400"><label style="flex:0 0 auto;margin-left:10px"><input type="checkbox" id="up" checked> UPPERCASE</label></div>
+
+<h3>4 · Short chunks</h3>
+<div class="info">Long captions are cut into short pieces, each timed from the word timing. 0 = off.</div>
+<div class="row"><label>Max words</label><input type="range" id="mxw" min="0" max="12" step="1" value="6"><span class="val" id="mxw_v"></span></div>
+<div class="row"><label>Max letters</label><input type="range" id="mxc" min="0" max="60" step="1" value="30"><span class="val" id="mxc_v"></span></div>
+
+<h3>5 · Word timing</h3>
+<div class="row"><label>Whisper model</label><select id="wmodel">
+  <option value="large-v3-turbo">large-v3-turbo (recommended)</option>
+  <option value="large-v3">large-v3 (most accurate, slower)</option>
+  <option value="distil-large-v3">distil-large-v3 (fast, English only)</option>
+  <option value="medium">medium (lighter)</option>
+  <option value="small">small (light, good for Mac / CPU)</option>
+  <option value="base">base (tiny, quick tests)</option>
+</select></div>
+<div class="info" id="modelHint"></div>
+<div class="row"><label>Audio from</label><select id="audioSrc"><option value="timeline">Timeline audio (automatic)</option><option value="file">One media file…</option></select></div>
+<div class="row" id="fileRow" style="display:none"><input type="text" id="audioFile" placeholder="media file"><button id="audioBrowse">…</button></div>
+<div class="row" id="offRow" style="display:none"><label>File starts at (s)</label><input type="number" id="audioOff" value="0" step="0.1"></div>
+<div class="row"><label>Speech language</label><select id="lang"><option value="auto">Auto-detect</option><option value="en">English</option><option value="id">Indonesian</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option></select></div>
+<div class="row"><label>Use Whisper</label><input type="checkbox" id="wh" checked></div>
+<div class="info">Captions in a different language than the speech (e.g. Japanese audio + English subtitle) are detected automatically and timed from the speech rhythm.</div>
+<div class="row"><label>Place on track</label><select id="trk"><option value="-1">Auto (topmost empty)</option></select></div>
+
+<details><summary>Setup</summary>
+  <div class="row"><label>Python</label><input type="text" id="py" value="python"></div>
+  <div class="row"><label>ffmpeg</label><input type="text" id="ff" value="ffmpeg"></div>
+  <div class="row"><label>Device</label><select id="dev"><option>auto</option><option>cuda</option><option>cpu</option></select></div>
+  <div class="row"><label>Output folder</label><input type="text" id="outdir"><button id="outBrowse">…</button></div>
+</details>
+
+<button class="go" id="go">Generate &amp; place on timeline</button>
+<div id="bar"><div></div></div>
+<div id="log"></div>
+<script src="chunk.js"></script>
+<script src="frame.js"></script>
+<script src="main.js"></script>
+</body></html>
