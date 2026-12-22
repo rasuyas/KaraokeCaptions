@@ -3,14 +3,18 @@
 A Premiere Pro panel that turns your captions into karaoke-style captions: each word lights up as it is spoken.
 It renders transparent videos and places them on your timeline.
 
-Requires Premiere Pro 15.0 or later, on Windows or macOS.
+Requires Premiere Pro 15.0 or later, on Windows or macOS (not tested on a real Mac yet).
 
 ## Install
 
 1. Install [Python](https://www.python.org/downloads/) 3.10 or later and [ffmpeg](https://ffmpeg.org/download.html).
-2. In this folder, run `pip install -r requirements.txt`.
-3. Windows: double-click `install_windows.bat`. macOS: run `./install_mac.sh`.
-4. Restart Premiere Pro and open **Window > Extensions > Karaoke Captions**.
+   On macOS, [Homebrew](https://brew.sh) installs both: `brew install python@3.12 ffmpeg`.
+2. Run the installer from this folder:
+   - **Windows:** run `pip install -r requirements.txt`, then double-click `install_windows.bat`.
+   - **macOS:** run `bash install.command` in Terminal. It puts the Python packages in their own environment at `~/Library/Application Support/KaraokeCaptions/venv`, which the panel uses by default.
+3. Restart Premiere Pro and open **Window > Extensions > Karaoke Captions**.
+
+The installer turns on Adobe's `PlayerDebugMode`, because this panel is not signed. Premiere will then load any unsigned panel in your extensions folder, so only install panels you trust.
 
 If the panel cannot find Python or ffmpeg, click the gear and set their paths.
 

@@ -1,6 +1,7 @@
 /* Karaoke Captions - panel logic (CEP + Node) */
 (function () {
   var cs = window.__adobe_cep__, fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process");
+  KCPython.fixPath(process);
   var $ = function (id) { return document.getElementById(id); };
   var scan = null, running = false;
   var seq = { w: 1080, h: 1920 }, srtLines = [], chunks = [], pvIndex = 0, pvActive = 0, backdrop = null, fontName = "KCFont0", fontOK = false, fontCount = 0;
@@ -215,7 +216,7 @@
   // Starts the Python engine on a job file and resolves with its RESULT.
   function runEngine(jobPath) {
     return new Promise(function (resolve, reject) {
-      var py = cp.spawn($("py").value || "python", [path.join(extRoot(), "engine", "karaoke_engine.py"), jobPath], { windowsHide: true, env: Object.assign({}, process.env, { PYTHONIOENCODING: "utf-8" }) });
+      var py = cp.spawn(KCPython.cmd($("py").value.trim(), process.platform, os.homedir(), fs, path), [path.join(extRoot(), "engine", "karaoke_engine.py"), jobPath], { windowsHide: true, env: Object.assign({}, process.env, { PYTHONIOENCODING: "utf-8" }) });
       var buf = "", result = null, errText = null;
       function line(l) {
         if (l.indexOf("LOG ") === 0) log(l.slice(4));

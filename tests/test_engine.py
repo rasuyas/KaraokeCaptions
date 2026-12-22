@@ -60,6 +60,17 @@ class EngineTest(unittest.TestCase):
         r = subprocess.run(["node", "-e", js, os.path.join(ROOT, "client", "chunk.js")], input=json.dumps(cases), capture_output=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(r.stdout), [K.chunk_tokens(K.tokenize(t), w, m) for t, w, m in cases])
 
+    def test_panel_finds_python_and_homebrew_on_macos(self):
+        js = """
+        var P = require(process.argv[1]).KCPython, path = require("path").posix, mac = { platform: "darwin", env: { PATH: "/usr/bin" } }, win = { platform: "win32", env: { PATH: "x" } };
+        function cmd(v, os, has) { return P.cmd(v, os, "/h", { existsSync: function () { return has; } }, path); }
+        P.fixPath(mac); P.fixPath(win);
+        console.log(JSON.stringify([mac.env.PATH, win.env.PATH, cmd("python", "win32", true), cmd("", "darwin", false), cmd("python", "darwin", true), cmd("/my/python", "darwin", true)]));
+        """
+        r = subprocess.run(["node", "-e", js, os.path.join(ROOT, "client", "python.js")], capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(r.stdout), ["/opt/homebrew/bin:/usr/local/bin:/usr/bin", "x", "python", "python3",
+                                                "/h/Library/Application Support/KaraokeCaptions/venv/bin/python", "/my/python"])
+
     def test_highlight_color_survives_as_bt709(self):
         with tempfile.TemporaryDirectory() as d:
             mov = os.path.join(d, "a.mov")
