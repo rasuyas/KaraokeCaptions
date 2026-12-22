@@ -36,4 +36,4 @@ The videos are saved in `Documents/KaraokeCaptions`. Keep them: your timeline us
 
 ## License
 
-[MIT](LICENSE). The Montserrat font has its own license: [SIL Open Font License](fonts/OFL.txt).
+[Apache License 2.0](LICENSE). Copyright 2026 Rasuyas. The Montserrat font has its own license: [SIL Open Font License](fonts/OFL.txt).
