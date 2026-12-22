@@ -1,5 +1,7 @@
 # Karaoke Captions (Premiere Pro panel)
 
+Requires Premiere Pro 15.0 or later.
+
 Turns exported captions into the yellow active-word karaoke animation (drop-in, instant highlight, shrink/blur out)
 as transparent ProRes 4444 overlays and places them on an empty video track.
 
